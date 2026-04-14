@@ -1,0 +1,243 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-ha-headless
+  namespace: notes-app
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: postgres-ha
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+    - name: pgbouncer
+      port: 6432
+      targetPort: 6432
+    - name: patroni
+      port: 8008
+      targetPort: 8008
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-ha
+  namespace: notes-app
+spec:
+  serviceName: postgres-ha-headless
+  replicas: 3
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels:
+      app: postgres-ha
+  template:
+    metadata:
+      labels:
+        app: postgres-ha
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        fsGroup: 103
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: postgres-ha
+      initContainers:
+        - name: prepare-data-dir
+          image: postgres:17-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              mkdir -p /var/lib/postgresql/data/pgdata
+              chown -R 101:103 /var/lib/postgresql/data
+              chmod 700 /var/lib/postgresql/data/pgdata
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          volumeMounts:
+            - name: postgres-store
+              mountPath: /var/lib/postgresql/data
+      containers:
+        - name: patroni
+          image: ghcr.io/zalando/spilo-17:4.0-p3
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 103
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: MALLOC_ARENA_MAX
+              value: "1"
+            - name: PG_MALLOC_ARENA_MAX
+              value: ""
+            - name: POSTGRES_SUPERUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-superuser
+            - name: POSTGRES_SUPERUSER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-superuser-password
+            - name: POSTGRES_REPLICATION_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-replication-user
+            - name: POSTGRES_REPLICATION_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-replication-password
+            - name: POSTGRES_REWIND_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-rewind-user
+            - name: POSTGRES_REWIND_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-rewind-password
+            - name: POSTGRES_APP_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-db
+            - name: POSTGRES_APP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-user
+            - name: POSTGRES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-password
+          command:
+            - /bin/bash
+            - /opt/scripts/patroni-entrypoint.sh
+          ports:
+            - containerPort: 5432
+              name: postgres
+            - containerPort: 8008
+              name: patroni
+          startupProbe:
+            httpGet:
+              path: /health
+              port: patroni
+            failureThreshold: 30
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: patroni
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: patroni
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          volumeMounts:
+            - name: postgres-store
+              mountPath: /var/lib/postgresql/data
+            - name: postgres-ha-scripts
+              mountPath: /opt/scripts
+              readOnly: true
+        - name: pgbouncer
+          image: ghcr.io/cloudnative-pg/pgbouncer:1.24.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POSTGRES_APP_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-db
+            - name: POSTGRES_APP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-user
+            - name: POSTGRES_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: postgres-app-password
+            - name: PGBOUNCER_ADMIN_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: pgbouncer-admin-user
+            - name: PGBOUNCER_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-ha-secrets
+                  key: pgbouncer-admin-password
+          command:
+            - /bin/sh
+            - /opt/scripts/pgbouncer-entrypoint.sh
+          ports:
+            - containerPort: 6432
+              name: pgbouncer
+          readinessProbe:
+            tcpSocket:
+              port: pgbouncer
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: pgbouncer
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: postgres-ha-scripts
+              mountPath: /opt/scripts
+              readOnly: true
+      volumes:
+        - name: postgres-ha-scripts
+          configMap:
+            name: postgres-ha-scripts
+            defaultMode: 0755
+  volumeClaimTemplates:
+    - metadata:
+        name: postgres-store
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 10Gi

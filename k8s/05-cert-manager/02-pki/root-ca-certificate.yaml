@@ -1,0 +1,25 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: notes-local-ca
+spec:
+  secretName: notes-local-ca-secret
+  isCA: true
+  commonName: notes-local-ca
+  subject:
+    organizations:
+      - notes-app local PKI
+  duration: 87600h
+  renewBefore: 720h
+  privateKey:
+    algorithm: RSA
+    size: 2048
+    rotationPolicy: Always
+  usages:
+    - cert sign
+    - crl sign
+    - server auth
+    - client auth
+  issuerRef:
+    name: notes-selfsigned-bootstrap
+    kind: Issuer

@@ -1,0 +1,10 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 00-namespace.yaml
+  - 01-secrets.yaml
+  - 02-configmaps.yaml
+  - 03-etcd.yaml
+  - 04-postgres-ha.yaml
+  - 05-haproxy.yaml
+  - 06-pdb.yaml

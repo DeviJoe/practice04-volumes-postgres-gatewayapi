@@ -1,0 +1,35 @@
+name: notes-service
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: notes-db
+    environment:
+      POSTGRES_DB: notes
+      POSTGRES_USER: notes
+      POSTGRES_PASSWORD: notes
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notes -d notes"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d
+
+  app:
+    build:
+      context: .
+    container_name: notes-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      HTTP_ADDRESS: :8080
+      DATABASE_URL: postgres://notes:notes@db:5432/notes?sslmode=disable
+    ports:
+      - "8080:8080"
+
+volumes:
+  postgres-data:

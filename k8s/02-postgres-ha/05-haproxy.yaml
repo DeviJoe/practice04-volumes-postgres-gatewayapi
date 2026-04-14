@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-ha-proxy
+  namespace: notes-app
+spec:
+  selector:
+    app: postgres-ha-proxy
+  ports:
+    - name: read-write
+      port: 5432
+      targetPort: 5432
+    - name: read-only
+      port: 5433
+      targetPort: 5433
+    - name: stats
+      port: 7000
+      targetPort: 7000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres-ha-proxy
+  namespace: notes-app
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: postgres-ha-proxy
+  template:
+    metadata:
+      labels:
+        app: postgres-ha-proxy
+    spec:
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: postgres-ha-proxy
+      containers:
+        - name: haproxy
+          image: haproxy:3.0-alpine
+          imagePullPolicy: IfNotPresent
+          args:
+            - -W
+            - -db
+            - -f
+            - /usr/local/etc/haproxy/haproxy.cfg
+          ports:
+            - containerPort: 5432
+              name: read-write
+            - containerPort: 5433
+              name: read-only
+            - containerPort: 7000
+              name: stats
+          readinessProbe:
+            tcpSocket:
+              port: read-write
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: read-write
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: haproxy-config
+              mountPath: /usr/local/etc/haproxy/haproxy.cfg
+              subPath: haproxy.cfg
+              readOnly: true
+      volumes:
+        - name: haproxy-config
+          configMap:
+            name: haproxy-postgres-ha

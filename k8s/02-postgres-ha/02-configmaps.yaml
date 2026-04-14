@@ -1,0 +1,228 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-ha-scripts
+  namespace: notes-app
+data:
+  patroni-entrypoint.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    mkdir -p /run/patroni
+
+    cat >/run/patroni/patroni.yaml <<EOF
+    scope: notes-ha
+    namespace: /service/
+    name: ${POD_NAME}
+
+    log:
+      level: INFO
+
+    restapi:
+      listen: 0.0.0.0:8008
+      connect_address: ${POD_NAME}.postgres-ha-headless.notes-app.svc.cluster.local:8008
+
+    etcd3:
+      hosts:
+        - etcd-0.etcd-headless.notes-app.svc.cluster.local:2379
+        - etcd-1.etcd-headless.notes-app.svc.cluster.local:2379
+        - etcd-2.etcd-headless.notes-app.svc.cluster.local:2379
+
+    bootstrap:
+      dcs:
+        ttl: 30
+        loop_wait: 10
+        retry_timeout: 10
+        maximum_lag_on_failover: 1048576
+        synchronous_mode: true
+        synchronous_node_count: 1
+        postgresql:
+          use_pg_rewind: true
+          use_slots: true
+          parameters:
+            wal_level: replica
+            hot_standby: "on"
+            max_connections: 200
+            max_worker_processes: 8
+            max_wal_senders: 10
+            max_replication_slots: 10
+            wal_log_hints: "on"
+            shared_buffers: 256MB
+            effective_cache_size: 768MB
+            maintenance_work_mem: 64MB
+            checkpoint_completion_target: 0.9
+            wal_buffers: 16MB
+            default_statistics_target: 100
+            random_page_cost: 1.1
+            effective_io_concurrency: 200
+            work_mem: 4MB
+            min_wal_size: 1GB
+            max_wal_size: 4GB
+            password_encryption: scram-sha-256
+            log_destination: stderr
+            logging_collector: "off"
+            log_line_prefix: '%m [%p] %q%u@%d '
+          pg_hba:
+            - local   all             all                                     scram-sha-256
+            - host    all             all             127.0.0.1/32            scram-sha-256
+            - host    all             all             ::1/128                 scram-sha-256
+            - host    replication     ${POSTGRES_REPLICATION_USER}  127.0.0.1/32   scram-sha-256
+            - host    replication     ${POSTGRES_REPLICATION_USER}  ::1/128        scram-sha-256
+            - host    all             all             10.0.0.0/8             scram-sha-256
+            - host    all             all             172.16.0.0/12          scram-sha-256
+            - host    all             all             192.168.0.0/16         scram-sha-256
+            - host    replication     ${POSTGRES_REPLICATION_USER}  10.0.0.0/8      scram-sha-256
+            - host    replication     ${POSTGRES_REPLICATION_USER}  172.16.0.0/12   scram-sha-256
+            - host    replication     ${POSTGRES_REPLICATION_USER}  192.168.0.0/16  scram-sha-256
+      initdb:
+        - encoding: UTF8
+        - data-checksums
+      post_init: /opt/scripts/patroni-post-init.sh
+
+    postgresql:
+      listen: 0.0.0.0:5432
+      connect_address: ${POD_NAME}.postgres-ha-headless.notes-app.svc.cluster.local:5432
+      proxy_address: ${POD_NAME}.postgres-ha-headless.notes-app.svc.cluster.local:6432
+      data_dir: /var/lib/postgresql/data/pgdata
+      pgpass: /tmp/pgpass
+      authentication:
+        superuser:
+          username: ${POSTGRES_SUPERUSER}
+          password: ${POSTGRES_SUPERUSER_PASSWORD}
+        replication:
+          username: ${POSTGRES_REPLICATION_USER}
+          password: ${POSTGRES_REPLICATION_PASSWORD}
+        rewind:
+          username: ${POSTGRES_REWIND_USER}
+          password: ${POSTGRES_REWIND_PASSWORD}
+      parameters:
+        unix_socket_directories: '/tmp'
+
+    tags:
+      clonefrom: false
+      noloadbalance: false
+      nofailover: false
+      nosync: false
+    EOF
+
+    exec patroni /run/patroni/patroni.yaml
+
+  patroni-post-init.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    conn_url="$1"
+
+    psql "${conn_url}" <<SQL
+    DO \$\$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${POSTGRES_APP_USER}') THEN
+        EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', '${POSTGRES_APP_USER}', '${POSTGRES_APP_PASSWORD}');
+      ELSE
+        EXECUTE format('ALTER ROLE %I WITH LOGIN PASSWORD %L', '${POSTGRES_APP_USER}', '${POSTGRES_APP_PASSWORD}');
+      END IF;
+    END
+    \$\$;
+
+    SELECT 'CREATE DATABASE ${POSTGRES_APP_DB} OWNER ${POSTGRES_APP_USER}'
+    WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '${POSTGRES_APP_DB}')
+    \gexec
+
+    REVOKE ALL ON DATABASE ${POSTGRES_APP_DB} FROM PUBLIC;
+    GRANT ALL PRIVILEGES ON DATABASE ${POSTGRES_APP_DB} TO ${POSTGRES_APP_USER};
+    SQL
+
+  pgbouncer-entrypoint.sh: |
+    #!/bin/sh
+    set -eu
+
+    mkdir -p /etc/pgbouncer
+
+    cat >/etc/pgbouncer/userlist.txt <<EOF
+    "${POSTGRES_APP_USER}" "${POSTGRES_APP_PASSWORD}"
+    "${PGBOUNCER_ADMIN_USER}" "${PGBOUNCER_ADMIN_PASSWORD}"
+    EOF
+
+    cat >/etc/pgbouncer/pgbouncer.ini <<EOF
+    [databases]
+    ${POSTGRES_APP_DB} = host=127.0.0.1 port=5432 dbname=${POSTGRES_APP_DB}
+
+    [pgbouncer]
+    listen_addr = 0.0.0.0
+    listen_port = 6432
+    unix_socket_dir = /tmp
+    auth_type = scram-sha-256
+    auth_file = /etc/pgbouncer/userlist.txt
+    pool_mode = transaction
+    max_client_conn = 1000
+    default_pool_size = 25
+    min_pool_size = 5
+    reserve_pool_size = 5
+    reserve_pool_timeout = 5
+    max_db_connections = 100
+    max_user_connections = 100
+    server_reset_query_always = 0
+    ignore_startup_parameters = extra_float_digits,options
+    application_name_add_host = 1
+    stats_users = ${PGBOUNCER_ADMIN_USER}
+    admin_users = ${PGBOUNCER_ADMIN_USER}
+    EOF
+
+    exec pgbouncer /etc/pgbouncer/pgbouncer.ini
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: haproxy-postgres-ha
+  namespace: notes-app
+data:
+  haproxy.cfg: |
+    global
+      log stdout format raw local0
+      maxconn 2000
+
+    defaults
+      log global
+      mode tcp
+      retries 3
+      timeout client 1m
+      timeout connect 5s
+      timeout server 1m
+      timeout check 5s
+
+    resolvers kube_dns
+      parse-resolv-conf
+      accepted_payload_size 8192
+
+    frontend postgres_rw
+      bind *:5432
+      default_backend patroni_primary
+
+    frontend postgres_ro
+      bind *:5433
+      default_backend patroni_replicas
+
+    listen stats
+      mode http
+      bind *:7000
+      stats enable
+      stats uri /
+
+    backend patroni_primary
+      option httpchk
+      http-check send meth GET uri /primary ver HTTP/1.1 hdr Host patroni
+      http-check expect status 200
+      default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions init-addr none resolvers kube_dns resolve-prefer ipv4
+      server postgres-0 postgres-ha-0.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008
+      server postgres-1 postgres-ha-1.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008
+      server postgres-2 postgres-ha-2.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008
+
+    backend patroni_replicas
+      option httpchk
+      http-check send meth GET uri /replica?lag=16MB ver HTTP/1.1 hdr Host patroni
+      http-check expect status 200
+      balance leastconn
+      default-server inter 3s fall 3 rise 2 on-marked-down shutdown-sessions init-addr none resolvers kube_dns resolve-prefer ipv4
+      server postgres-0 postgres-ha-0.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008
+      server postgres-1 postgres-ha-1.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008
+      server postgres-2 postgres-ha-2.postgres-ha-headless.notes-app.svc.cluster.local:6432 check port 8008

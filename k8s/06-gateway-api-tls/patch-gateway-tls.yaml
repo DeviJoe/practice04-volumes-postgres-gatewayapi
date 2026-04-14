@@ -1,0 +1,26 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: notes-gateway
+  namespace: notes-app
+spec:
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      hostname: notes.csf.test
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: https
+      protocol: HTTPS
+      port: 443
+      hostname: notes.csf.test
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: notes-gateway-tls
+            kind: Secret
+      allowedRoutes:
+        namespaces:
+          from: Same

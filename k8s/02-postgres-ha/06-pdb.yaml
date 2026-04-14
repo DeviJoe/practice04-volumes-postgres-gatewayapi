@@ -1,0 +1,32 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: etcd-pdb
+  namespace: notes-app
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: etcd
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-ha-pdb
+  namespace: notes-app
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: postgres-ha
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-ha-proxy-pdb
+  namespace: notes-app
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: postgres-ha-proxy

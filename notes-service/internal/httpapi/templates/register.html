@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{.Title}}</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --bg: #eef4ea;
+            --card: #fbfdf9;
+            --text: #1f2a1f;
+            --accent: #2f6f4f;
+            --accent-dark: #1f5038;
+            --border: #c6d5c6;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: Georgia, "Times New Roman", serif;
+            background: linear-gradient(160deg, #f7fbf4, var(--bg));
+            color: var(--text);
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+        }
+        .card {
+            width: min(100%, 420px);
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 24px;
+            padding: 28px;
+            box-shadow: 0 20px 50px rgba(24, 62, 39, 0.10);
+        }
+        h1 { margin-top: 0; }
+        p { line-height: 1.5; }
+        label { display: block; margin-top: 14px; font-weight: 700; }
+        input {
+            width: 100%;
+            margin-top: 6px;
+            padding: 12px;
+            border-radius: 14px;
+            border: 1px solid var(--border);
+            font: inherit;
+            background: #fff;
+        }
+        button {
+            margin-top: 18px;
+            width: 100%;
+            border: 0;
+            border-radius: 999px;
+            padding: 12px 16px;
+            font: inherit;
+            font-weight: 700;
+            color: #fff;
+            background: var(--accent);
+            cursor: pointer;
+        }
+        button:hover { background: var(--accent-dark); }
+        .error {
+            margin-top: 12px;
+            padding: 12px;
+            border-radius: 14px;
+            background: #e2f1e5;
+            color: #234831;
+        }
+        .link { margin-top: 16px; text-align: center; }
+        a { color: var(--accent-dark); }
+    </style>
+</head>
+<body>
+    <main class="card">
+        <h1>Create account</h1>
+        <p>Register once, then manage your notes from the browser.</p>
+        {{if .Error}}<div class="error">{{.Error}}</div>{{end}}
+        <form method="post" action="/web/register">
+            <label for="username">Username</label>
+            <input id="username" name="username" value="{{.Username}}" required minlength="3">
+
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" required minlength="6">
+
+            <button type="submit">Register</button>
+        </form>
+        <div class="link">
+            Already registered? <a href="/web/login">Sign in</a>
+        </div>
+    </main>
+</body>
+</html>
